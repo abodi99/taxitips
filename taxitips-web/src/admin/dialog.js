@@ -69,7 +69,13 @@ function open(html, { onSubmit, focus }) {
       d.close();
       resolve(value);
     };
-    d.onclose = () => finish(null);
+    // close-händelsen kommer asynkront. Ställs nästa fråga direkt efter den
+    // förra ("Skäl:" och sedan "Är du säker?") har den nya rutan redan öppnats
+    // när den förras händelse kommer fram -- och stängde den då direkt, så att
+    // åtgärden avbröts utan ett ord. Bara en ruta som faktiskt är stängd räknas.
+    d.onclose = () => {
+      if (!d.open) finish(null);
+    };
     d.onclick = (event) => {
       if (event.target === d) finish(null);
       const btn = event.target.closest("[data-ask]");
