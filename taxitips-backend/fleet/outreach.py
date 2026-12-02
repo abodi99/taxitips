@@ -503,7 +503,7 @@ def local_event(county: str, now: datetime) -> outreach_templates.LocalEvent | N
     personalen inte har tagit bort -- mejlet säger att appen tipsade om det.
     """
     from core.areas import COUNTIES
-    from core.models import Opportunity
+    from fleet import county_tips
 
     code = {name: code for code, name in COUNTIES}.get((county or "").strip())
     if not code:
@@ -512,10 +512,11 @@ def local_event(county: str, now: datetime) -> outreach_templates.LocalEvent | N
     cached = cache.get(key)
     if cached is not None:
         return cached or None
+    # Samma urval som provmejlen (pushat, inte borttaget), och här bara
+    # inställda tåg med en station som får plats i mejlet.
     rows = (
-        Opportunity.objects.filter(
-            county_code=code, kind="transit", notified_at__isnull=False,
-            suppressed_at__isnull=True, title__icontains="är inställt från",
+        county_tips.pushed(code).filter(
+            kind="transit", title__icontains="är inställt från",
             departure_at__gte=now - EVENT_MAX_AGE, departure_at__lte=now,
         )
         .exclude(station="")

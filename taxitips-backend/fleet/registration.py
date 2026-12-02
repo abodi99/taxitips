@@ -66,6 +66,9 @@ def register(
     vehicles: list | None = None,
     country: str = "SE",
     token_payload: dict | None = None,
+    signup_channel: str = "",
+    signup_detail: str = "",
+    referral_code: str = "",
     now=None,
 ) -> Registration:
     now = now or timezone.now()
@@ -159,7 +162,11 @@ def register(
         # vänta på att telefonerna delas ut skapade bara supportärenden om
         # förlängning. start_trial är atomiskt och idempotent.
         trial = trials.start_trial(trial, now=now)
-        # Välkomstmejlet med vägen till portalen. Förut skickades det bara när
+        trial = record_signup(
+            trial, user_id=user_id, channel=signup_channel, detail=signup_detail,
+            referral_code=referral_code, now=now,
+        )
+        # Välkomstmejlet. Förut skickades det bara när
         # provet startade vid första telefonen (api._start_trial_on_first_phone),
         # och den vägen ser aldrig ett prov som redan är igång -- en
         # självregistrerad kund fick inget välkomstmejl alls.
@@ -333,6 +340,9 @@ def register_with_bankid(
     password: str,
     contact_phone: str,
     company_name: str,
+    signup_channel: str = "",
+    signup_detail: str = "",
+    referral_code: str = "",
     now=None,
 ) -> Registration:
     from fleet import auth_admin, bankid, notifications
@@ -396,11 +406,59 @@ def register_with_bankid(
         raise
 
     if trial is not None:
+        # Kanal och kod efter transaktionen: provet finns, och en värvning som
+        # inte går igenom ska aldrig ta registreringen med sig.
+        trial = record_signup(
+            trial, user_id=user_id, channel=signup_channel, detail=signup_detail,
+            referral_code=referral_code, now=now,
+        )
         notifications.trial_started(company.id, email, trial)
         message = f"Provperioden på {trials.TRIAL_DAYS} dagar har startat."
     else:
         message = f"{check.message} Kontakta TaxiTips för att komma igång."
     return Registration(company, trial, message, created=True)
+
+
+SIGNUP_DETAIL_MAX = 300
+
+
+def clean_channel(value) -> str:
+    """Kanalen ur appen, om den är en av de kända. Allt annat ignoreras tyst."""
+    value = str(value or "").strip().lower()
+    return value if value in Trial.SignupChannel.values else ""
+
+
+def clean_detail(value) -> str:
+    """Fritexten ("Vilken kollega?"): utan styrtecken, ett mellanslag åt gången, högst 300 tecken."""
+    import unicodedata
+
+    text = "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch
+        for ch in str(value or "")
+    )
+    return " ".join(text.split())[:SIGNUP_DETAIL_MAX]
+
+
+def record_signup(trial: Trial, *, user_id, channel="", detail="", referral_code="", now=None) -> Trial:
+    """
+    Sparar var kunden kom ifrån och prövar värvningskoden (fleet/referrals.py).
+    Fäller aldrig registreringen: en okänd kanal ignoreras, en kod som inte
+    gäller ger ingen belöning.
+    """
+    from fleet import referrals
+
+    channel, detail = clean_channel(channel), clean_detail(detail)
+    if channel or detail:
+        Trial.objects.filter(id=trial.id).update(
+            signup_channel=channel or None, signup_detail=detail or None,
+        )
+    if str(referral_code or "").strip():
+        referrals.apply_referral(
+            referee_company_id=trial.company_id, referee_user_id=user_id,
+            code=referral_code, now=now,
+        )
+    trial.refresh_from_db()
+    return trial
 
 
 def _create_bankid_company(*, user_id, email, name, phone, identity, key, eligible, now):

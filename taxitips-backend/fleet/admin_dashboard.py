@@ -75,8 +75,9 @@ STOCKHOLM = ZoneInfo("Europe/Stockholm")
 TREND_WEEKS = 12
 FUNNEL_DAYS = 90
 TRIAL_ENDING_DAYS = 7
-# Ett prov där ingen förare kört på så här länge har tappat fart: tre dygn är
-# nästan halva provet (sju dygn).
+# Ett prov där ingen öppnat appen på så här länge har tappat fart. De flesta
+# som slutar gör det efter första dagen (2026-12-02), så tre dygn räcker för
+# att säljaren ska ringa -- provet är 30 dagar.
 INACTIVE_TRIAL_DAYS = 3
 ACTIVE_DRIVER_DAYS = 7
 # Gallringen tar tipsen efter sju dygn (core/repository.purge_old).
@@ -440,10 +441,14 @@ def _uppfoljning(now, hidden: set, risk: dict, open_trials: dict, names: dict) -
     for company_id, (segment, sub) in risk.items():
         by_segment.setdefault(segment, []).append((company_id, sub))
 
-    # Prov utan aktivitet: öppet prov där ingen förare kört de senaste dagarna
-    # (ett prov som väntar på första telefonen har per definition inte det).
+    # Prov utan aktivitet: öppet prov där ingen i bolaget öppnat appen de
+    # senaste dagarna -- konto eller telefon (fleet/client_activity.py). Förut
+    # räknades bara körpass (VehicleSession), och den som provar med
+    # medlemskapet i stället för en bil syntes som inaktiv fast han använde appen.
+    from fleet.models import ClientActivity
+
     recent_drivers = set(
-        VehicleSession.objects.filter(
+        ClientActivity.objects.filter(
             company_id__in=list(open_trials),
             last_seen_at__gte=now - timedelta(days=INACTIVE_TRIAL_DAYS),
         ).values_list("company_id", flat=True)

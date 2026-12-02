@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
@@ -576,9 +577,75 @@ def redeem_coupon(company: Company, code: str, *, vehicles: list | None = None, 
     if CouponRedemption.objects.filter(coupon=coupon, company_id=company.id).exists():
         raise SalesError("already_redeemed", "Företaget har redan använt den här kupongen.", status=409)
 
+    grant = apply_free_days(
+        company, coupon.days, reason=f"kupong {coupon.code}", actor_user_id=actor_user_id,
+        actor_kind="sales", vehicle_limit=coupon.vehicle_limit,
+        specs=_vehicle_specs(vehicles or []), source_detail={"coupon": coupon.code}, now=now,
+    )
+    days, effect, detail, trial = coupon.days, grant.effect, grant.detail, grant.trial
+
+    try:
+        redemption = CouponRedemption.objects.create(
+            coupon=coupon, company_id=company.id, effect=effect, days=days, trial=trial,
+            detail=detail, redeemed_by=actor_user_id,
+        )
+    except IntegrityError:
+        raise SalesError("already_redeemed", "Företaget har redan använt den här kupongen.", status=409)
+    Coupon.objects.filter(id=coupon.id).update(redemption_count=coupon.redemption_count + 1)
+    audit.record(
+        "coupon_redeemed", company_id=company.id, actor_user_id=actor_user_id,
+        actor_kind="sales", subject_type="coupon", subject_id=coupon.id,
+        detail={"code": coupon.code, "effect": effect, "days": days, **detail},
+    )
+    return redemption
+
+
+# ---------------------------------------------------------------------------
+# Gratisdagar (kupong och värvning)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FreeDays:
+    """Vad gratisdagarna blev: en `CouponRedemption.Effect`, detaljerna och provet om det rördes."""
+
+    effect: str
+    detail: dict
+    trial: Trial | None = None
+
+
+@transaction.atomic
+def apply_free_days(
+    company: Company,
+    days: int,
+    *,
+    reason: str,
+    actor_kind: str,
+    actor_user_id=None,
+    vehicle_limit: int | None = None,
+    specs: list | None = None,
+    source_detail: dict | None = None,
+    now=None,
+) -> FreeDays:
+    """
+    Ger ett företag `days` gratisdagar. Vad de BLIR avgörs av företagets läge,
+    på servern, aldrig av den som ger dem (samma tre fall som en kupong, se
+    `fleet.models.Coupon`):
+
+    * betalar i Stripe -> nästa debitering flyttas i Stripe (`defer_billing`);
+    * betalar utan Stripe (faktura) -> perioden förlängs hos oss;
+    * betalar inte -> tillfällig åtkomst: ett öppet prov förlängs, annars
+      skapas ett nytt som startar nu och slutar utan debitering.
+
+    `specs` är platserna en säljare anger för en ny tillfällig åtkomst.
+    `None` (värvningen, fleet/referrals.py) betyder "samma platser som förra
+    provet": ett bolag vars prov tagit slut får tillbaka sin plats i samma län.
+
+    Varje gåva blir en revisionsrad (`free_days_granted`) med skälet.
+    """
+    now = now or timezone.now()
+    days = int(days)
     subscription = orders.get_or_create_subscription(company.id)
-    days = coupon.days
-    detail: dict = {}
     trial = None
 
     paying = subscription.status in (
@@ -608,47 +675,51 @@ def redeem_coupon(company: Company, code: str, *, vehicles: list | None = None, 
         effect = CouponRedemption.Effect.PERIOD_EXTENDED
         detail = {"periodEnd": new_end.isoformat()}
     else:
-        trial = _temporary_access(company, coupon, _vehicle_specs(vehicles or []),
-                                  actor_user_id=actor_user_id, now=now)
+        trial = _temporary_access(
+            company, days=days, vehicle_limit=vehicle_limit, specs=specs,
+            source_detail=source_detail or {}, actor_user_id=actor_user_id,
+            actor_kind=actor_kind, now=now,
+        )
         effect = CouponRedemption.Effect.TEMPORARY_ACCESS
         detail = {"accessUntil": trial.ends_at.isoformat() if trial.ends_at else None,
                   "vehicleLimit": trial.vehicle_limit}
 
-    try:
-        redemption = CouponRedemption.objects.create(
-            coupon=coupon, company_id=company.id, effect=effect, days=days, trial=trial,
-            detail=detail, redeemed_by=actor_user_id,
-        )
-    except IntegrityError:
-        raise SalesError("already_redeemed", "Företaget har redan använt den här kupongen.", status=409)
-    Coupon.objects.filter(id=coupon.id).update(redemption_count=coupon.redemption_count + 1)
     audit.record(
-        "coupon_redeemed", company_id=company.id, actor_user_id=actor_user_id,
-        actor_kind="sales", subject_type="coupon", subject_id=coupon.id,
-        detail={"code": coupon.code, "effect": effect, "days": days, **detail},
+        "free_days_granted", company_id=company.id, actor_user_id=actor_user_id,
+        actor_kind=actor_kind, subject_type="company", subject_id=company.id,
+        detail={"days": days, "effect": str(effect), "reason": (reason or "")[:300],
+                **(source_detail or {}), **detail},
     )
-    return redemption
+    return FreeDays(effect=str(effect), detail=detail, trial=trial)
 
 
-def _temporary_access(company: Company, coupon: Coupon, specs, *, actor_user_id, now) -> Trial:
+def _temporary_access(
+    company: Company, *, days: int, vehicle_limit: int | None, specs, source_detail: dict,
+    actor_user_id, actor_kind: str, now,
+) -> Trial:
     """
-    Tillfällig åtkomst: ett prov med kupongens dagar och billimit som startar
-    NU. Pågår redan ett prov förlängs det i stället, och bilarna läggs till.
-    Precis som ett prov debiteras det aldrig av sig självt.
+    Tillfällig åtkomst: ett prov med `days` dagar som startar NU. Pågår redan
+    ett prov förlängs det i stället, och bilarna läggs till. Precis som ett
+    prov debiteras det aldrig av sig självt.
     """
     trial = trials.active_trial(company.id)
     if trial is not None:
         if trial.status == Trial.Status.PENDING:
             trial = trials.start_trial(trial, now=now)
-        new_limit = max(trial.vehicle_limit, coupon.vehicle_limit)
+        new_limit = max(trial.vehicle_limit, vehicle_limit or 0)
         Trial.objects.filter(id=trial.id).update(
-            ends_at=(trial.ends_at or now) + timedelta(days=coupon.days), vehicle_limit=new_limit
+            ends_at=(trial.ends_at or now) + timedelta(days=days), vehicle_limit=new_limit
         )
         trial.refresh_from_db()
         if specs:
             _add_trial_vehicles(trial, specs, actor_user_id=actor_user_id, now=now)
         return trial
 
+    if specs is None:
+        return _reopen_previous_seats(
+            company, days=days, vehicle_limit=vehicle_limit, source_detail=source_detail,
+            actor_user_id=actor_user_id, actor_kind=actor_kind, now=now,
+        )
     if not specs:
         raise SalesError("vehicles_required", "Lägg till minst en plats för den tillfälliga åtkomsten.")
     profile = _profile_or_error(company)
@@ -658,14 +729,66 @@ def _temporary_access(company: Company, coupon: Coupon, specs, *, actor_user_id,
     trial = Trial.objects.create(
         company_id=company.id, org_key=orgnr.org_key(profile.country, profile.org_number),
         source=Trial.Source.COUPON, requires_payment_method=False,
-        vehicle_limit=coupon.vehicle_limit, status=Trial.Status.ACTIVE,
-        started_at=now, ends_at=now + timedelta(days=coupon.days),
+        vehicle_limit=vehicle_limit or trials.TRIAL_VEHICLE_LIMIT, status=Trial.Status.ACTIVE,
+        started_at=now, ends_at=now + timedelta(days=days),
     )
     _add_trial_vehicles(trial, specs, actor_user_id=actor_user_id, now=now)
     audit.record(
         "trial_created", company_id=company.id, actor_user_id=actor_user_id,
-        actor_kind="sales", subject_type="trial", subject_id=trial.id,
-        detail={"source": "coupon", "coupon": coupon.code, "days": coupon.days},
+        actor_kind=actor_kind, subject_type="trial", subject_id=trial.id,
+        detail={"source": "coupon", **source_detail, "days": days},
+    )
+    return trial
+
+
+def _reopen_previous_seats(
+    company: Company, *, days: int, vehicle_limit: int | None, source_detail: dict,
+    actor_user_id, actor_kind: str, now,
+) -> Trial:
+    """
+    Tillfällig åtkomst för ett bolag utan öppet prov och utan betalning, när
+    ingen säljare anger platser (värvningen): samma platser som förra provet,
+    i samma län och till samma konton, i `days` dagar. Ett bolag som
+    registrerat sig med BankID saknar organisationsnummer; spärrnyckeln tas
+    då från förra provet, så att provhistoriken fortfarande hör ihop.
+    """
+    from fleet import membership
+
+    previous = Trial.objects.filter(company_id=company.id).order_by("-created_at").first()
+    profile = CompanyProfile.objects.filter(company_id=company.id).first()
+    if profile is not None and profile.org_number:
+        org_key = orgnr.org_key(profile.country, profile.org_number)
+    elif previous is not None:
+        org_key = previous.org_key
+    else:
+        raise SalesError("no_trial_history", "Företaget har inget prov att ge dagar till.")
+    limit = vehicle_limit or (previous.vehicle_limit if previous else trials.TRIAL_VEHICLE_LIMIT)
+    trial = Trial.objects.create(
+        company_id=company.id, org_key=org_key, source=Trial.Source.COUPON,
+        requires_payment_method=False, vehicle_limit=limit, status=Trial.Status.ACTIVE,
+        started_at=now, ends_at=now + timedelta(days=days),
+    )
+    seats = (
+        License.objects.filter(trial=previous).order_by("created_at")[:limit] if previous else []
+    )
+    for seat in seats:
+        try:
+            with transaction.atomic():
+                membership.create_trial_membership(
+                    company_id=company.id, trial=trial, assignee_user_id=seat.assignee_user_id,
+                    base_county=seat.base_county, actor_user_id=actor_user_id, now=now,
+                )
+        except Exception:
+            # Länet kan ha stängts sedan dess. Platsen skapas då utan län, och
+            # kunden väljer i appen som vid ett nytt prov.
+            membership.create_trial_membership(
+                company_id=company.id, trial=trial, assignee_user_id=seat.assignee_user_id,
+                actor_user_id=actor_user_id, now=now,
+            )
+    audit.record(
+        "trial_created", company_id=company.id, actor_user_id=actor_user_id,
+        actor_kind=actor_kind, subject_type="trial", subject_id=trial.id,
+        detail={"source": "free_days", **source_detail, "days": days, "seats": len(seats)},
     )
     return trial
 

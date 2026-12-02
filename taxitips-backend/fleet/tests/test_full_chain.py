@@ -287,11 +287,12 @@ class FullCustomerChainTests(ChainBase):
         self.assertAlmostEqual(
             (trial.ends_at - trial.started_at).total_seconds(), timedelta(days=30).total_seconds(), delta=5,
         )
-        # Välkomstmejlet med vägen till portalen.
+        # Välkomstmejlet med den personliga länken till priset (2026-12-02).
         welcome = self.outbox("trial_started")
         self.assertEqual(len(welcome), 1, "provets välkomstmejl köades inte")
         self.assertEqual(welcome[0].to_address, OWNER_EMAIL)
-        self.assertIn(PORTAL_CONTINUE, welcome[0].body)
+        self.assertIn(CONTINUE_LINK, welcome[0].body)
+        self.assertNotIn(PORTAL_CONTINUE, welcome[0].body)
 
         # Appens steg efter registreringen: välj län och ta platsen.
         seat = self.ok(self.call(
@@ -731,7 +732,22 @@ class ChainFocusedTests(ChainBase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(str(rows[0].company_id), company_id)
         self.assertEqual(rows[0].to_address, OWNER_EMAIL)
-        self.assertIn(PORTAL_CONTINUE, rows[0].body)
+        self.assertIn(CONTINUE_LINK, rows[0].body)
+
+    def test_the_older_registration_stores_the_channel_but_gives_no_referral_without_bankid(self):
+        from fleet import referrals
+        from fleet.models import Referral
+
+        referrer = self.full_setup()["company"]
+        owner = str(uuid.uuid4())
+        reg = self.ok(self.call("post", "/api/fleet/register", {
+            "orgNumber": ORG, "contactName": "Ali", "contactPhone": "070-812 34 91",
+            "signupChannel": "mejl", "referralCode": referrals.code_for(referrer.id),
+        }, user=owner, email=OWNER_EMAIL), status=201)
+        trial = Trial.objects.get(company_id=reg["companyId"])
+        self.assertEqual(trial.signup_channel, "mejl")
+        self.assertIsNone(trial.referred_by_company_id)
+        self.assertEqual(Referral.objects.get().reason, "no_bankid")
 
     def test_company_mail_without_an_address_goes_to_the_billing_email(self):
         from fleet import notifications

@@ -176,6 +176,14 @@ class Command(BaseCommand):
         # (fleet/signup_checks.flags). Några per körning, för registrets kvot.
         report["registry_retried"] = 0 if dry else _retry_registry(now)
 
+        # 5c) Provets mejl mellan välkomstmejlet och påminnelsen: dag 2, 7, 14
+        # och en vecka efter slutet (fleet/nurture.py). Före utkorgen, så att
+        # de går samma körning.
+        if not dry:
+            from fleet import nurture
+
+            report["nurture"] = nurture.tick(now)
+
         # 6) Utkorgen. Utan konfigurerad sändare skrivs raderna men skickas inte.
         outbox = {"sent": 0, "skipped": "dry_run"} if dry else notifications.send_pending()
 

@@ -68,13 +68,19 @@ def code_box(code: str) -> str:
     )
 
 
-def paragraph(inner: str, *, muted: bool = False, small: bool = False) -> str:
+def paragraph(inner: str, *, muted: bool = False, small: bool = False, rtl: bool = False) -> str:
     color = SKIFFER if muted else MIDNATT
     size = "13px" if small else "16px"
+    # Arabiska stycken (provmejlen, fleet/mail_texts_ar.py) läses från höger.
+    direction = ' dir="rtl"' if rtl else ""
+    align = "text-align:right;" if rtl else ""
     return (
-        f'<p style="margin:0 0 16px;font-family:{FONT};font-size:{size};line-height:1.55;'
-        f'color:{color}">{inner}</p>'
+        f'<p{direction} style="margin:0 0 16px;font-family:{FONT};font-size:{size};line-height:1.55;'
+        f'{align}color:{color}">{inner}</p>'
     )
+
+
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
 
 
 def heading(text: str) -> str:
@@ -160,7 +166,9 @@ def from_text(subject: str, body: str, payload: dict | None = None) -> str:
             continue
         if not lines:
             continue
-        blocks.append(paragraph("<br>".join(_linkify(html.escape(ln)) for ln in lines)))
+        blocks.append(paragraph(
+            "<br>".join(_linkify(html.escape(ln)) for ln in lines), rtl=bool(_ARABIC.search(raw)),
+        ))
     if btn_url and not placed:
         blocks.append(button(html.escape(btn_url, quote=True), html.escape(btn.get("label") or "Öppna")))
     if code:
