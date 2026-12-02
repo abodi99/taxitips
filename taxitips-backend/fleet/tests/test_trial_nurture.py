@@ -33,7 +33,8 @@ def daytime(days_ago: float = 0):
     return local.replace(hour=10, minute=0, second=0, microsecond=0)
 
 
-@override_settings(DEVICE_UNLIMITED_EMAILS=["apple@taxitips.se"], OUTREACH_SENDER_PHONE="010-123 45 67")
+@override_settings(DEVICE_UNLIMITED_EMAILS=["apple@taxitips.se"], OUTREACH_SENDER_PHONE="010-123 45 67",
+                   FLEET_REFERRALS_VISIBLE=True)
 class NurtureTests(FleetTestCase):
     def setUp(self):
         super().setUp()
@@ -242,6 +243,7 @@ class NurtureTests(FleetTestCase):
             self.assertFalse(notifications.is_marketing(category))
 
 
+@override_settings(FLEET_REFERRALS_VISIBLE=True)
 class WelcomeMailTests(FleetTestCase):
     def test_short_mail_with_personal_link_and_referral_code(self):
         company = self.make_company(status="inactive")
@@ -264,6 +266,15 @@ class WelcomeMailTests(FleetTestCase):
         prose = re.sub(r"https?://\S+", "", swedish)
         self.assertLess(outreach_templates.lix(prose), outreach_templates.LIX_MAX)
         self.assertLessEqual(len(swedish.split()), 90)
+
+    @override_settings(FLEET_REFERRALS_VISIBLE=False)
+    def test_no_referral_line_while_the_app_lacks_the_code_field(self):
+        company = self.make_company(status="inactive")
+        trial = Trial(id=company.id, ends_at=timezone.now() + timedelta(days=30), vehicle_limit=1)
+        row = notifications.trial_started(company.id, "ali@provtaxi.test", trial)
+        self.assertNotIn("Tipsa en kollega", row.body)
+        self.assertNotIn("?ref=", row.body)
+        self.assertFalse(ReferralCode.objects.filter(company_id=company.id).exists())
 
     def test_arabic_paragraphs_render_right_to_left(self):
         company = self.make_company(status="inactive")

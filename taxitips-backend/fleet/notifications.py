@@ -356,8 +356,14 @@ def swedish_part(body: str) -> str:
 
 
 def _referral_lines(company_id) -> tuple[str, str]:
-    """Värvningsraden på svenska och arabiska. Tomma om koden inte går att ta fram."""
+    """Värvningsraden på svenska och arabiska. Tomma om koden inte går att ta fram,
+    eller om FLEET_REFERRALS_VISIBLE är av (appen saknar ännu fältet för koden)."""
+    from django.conf import settings
+
     from fleet import mail_texts_ar, referrals
+
+    if not getattr(settings, "FLEET_REFERRALS_VISIBLE", False):
+        return "", ""
 
     try:
         code = referrals.code_for(company_id)
