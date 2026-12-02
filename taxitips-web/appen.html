@@ -32,20 +32,29 @@
       // Google Play tar emot kampanjen (utm_*) som "referrer" och visar den i
       // Play Console. Den säger vilket utskick länken kom ifrån, inte vem som tryckte.
       var utm = [];
+      var ref = "";
       try {
-        new URLSearchParams(location.search).forEach(function (value, key) {
-          if (/^utm_(source|medium|campaign)$/.test(key) && /^[\w.-]{1,60}$/.test(value)) {
+        var params = new URLSearchParams(location.search);
+        params.forEach(function (value, key) {
+          if (/^utm_(source|medium|campaign|content)$/.test(key) && /^[\w.-]{1,60}$/.test(value)) {
             utm.push(key + "=" + value);
           }
         });
+        // Värvningskoden från en kollegas delade länk (appens "Tipsa en kollega").
+        ref = (params.get("ref") || "").trim().toUpperCase();
+        if (!/^[A-Z2-9]{6}$/.test(ref)) ref = "";
       } catch (e) { /* gammal webbläsare: länken fungerar ändå */ }
+      if (ref) utm.push("ref=" + ref);
       if (utm.length) ANDROID += "&referrer=" + encodeURIComponent(utm.join("&"));
 
-      window.TAXITIPS_STORE = { ios: IOS, android: ANDROID };
+      window.TAXITIPS_STORE = { ios: IOS, android: ANDROID, ref: ref };
       var root = document.documentElement;
       if (ios) root.className += " is-ios";
       if (android) root.className += " is-android";
-      if (ios) location.replace(IOS);
+      // Med en kollegas kod stannar sidan, så att koden syns: App Store tar
+      // inte med den, och kunden skriver den själv när kontot skapas.
+      if (ref) root.className += " has-ref";
+      else if (ios) location.replace(IOS);
       else if (android) location.replace(ANDROID);
     })();
   </script>
@@ -145,6 +154,35 @@
       width: 100%;
       justify-content: center;
     }
+    .get-app .ref-box {
+      display: none;
+      margin: 0 0 1.5rem;
+      padding: 1rem 1.25rem;
+      border-radius: 14px;
+      background: var(--surface-2, #f3f5f9);
+    }
+    .has-ref .get-app .ref-box {
+      display: block;
+    }
+    .get-app .ref-code {
+      display: block;
+      font-family: "Montserrat", sans-serif;
+      font-size: 2rem;
+      font-weight: 800;
+      letter-spacing: 0.18em;
+      margin: 0.35rem 0;
+      user-select: all;
+    }
+    .get-app .ref-box p {
+      margin: 0.25rem 0;
+    }
+    .get-app .ref-copied {
+      visibility: hidden;
+      font-weight: 600;
+    }
+    .get-app .ref-copied.is-on {
+      visibility: visible;
+    }
   </style>
 </head>
 <body class="portal">
@@ -157,6 +195,14 @@
       <img class="app-icon" src="/brand/app-icon-96.png" alt="" width="76" height="76" />
       <h1>Hämta appen Taxi Tips</h1>
       <p class="muted">Skapa ett konto i appen. Det kostar inget i en månad, och du behöver inget kort.</p>
+
+      <div class="ref-box" aria-live="polite">
+        <p>Kod från din kollega:</p>
+        <strong class="ref-code" id="refCode"></strong>
+        <p>Skriv koden när du skapar kontot. Då får ni båda en gratis månad.</p>
+        <p dir="rtl" lang="ar">اكتب الرمز عند إنشاء الحساب. تحصلان معًا على شهر مجاني.</p>
+        <p class="ref-copied" id="refCopied">Koden är kopierad.</p>
+      </div>
 
       <div class="stores">
         <a class="store store-ios" id="storeIos" href="https://apps.apple.com/se/app/taxitips/id6821288601" rel="noopener">
@@ -184,9 +230,24 @@
 
   <script>
     // Knappen till Google Play får med sig kampanjen, samma länk som hoppet ovan.
+    // Med en kollegas kod visas koden, och ett tryck på en butik kopierar den.
     (function () {
       var store = window.TAXITIPS_STORE;
-      if (store) document.getElementById("storeAndroid").href = store.android;
+      if (!store) return;
+      document.getElementById("storeAndroid").href = store.android;
+      if (!store.ref) return;
+      document.getElementById("refCode").textContent = store.ref;
+      ["storeIos", "storeAndroid"].forEach(function (id) {
+        document.getElementById(id).addEventListener("click", function () {
+          try {
+            if (navigator.clipboard) {
+              navigator.clipboard.writeText(store.ref).then(function () {
+                document.getElementById("refCopied").classList.add("is-on");
+              }, function () {});
+            }
+          } catch (e) { /* kopieringen är en hjälp, inget krav */ }
+        });
+      });
     })();
   </script>
 </body>

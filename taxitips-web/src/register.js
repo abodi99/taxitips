@@ -29,6 +29,32 @@ if (window.location.hostname.startsWith("portal.")) {
   document.querySelector(".brand-logo")?.setAttribute("href", "https://taxitips.se/");
 }
 
+// Var kunden kom ifrån: kampanjen (utm_*) och kollegans värvningskod (?ref=).
+// Servern sparar det på provet (Trial.signup_detail/referred_by_company_id) och
+// ger värvningens gratismånad; okända värden ignoreras där, så det här kan
+// aldrig stoppa en registrering.
+const signupSource = (() => {
+  const out = {};
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const utm = [];
+    params.forEach((value, key) => {
+      if (/^utm_(source|medium|campaign|content)$/.test(key) && /^[\w.-]{1,60}$/.test(value)) {
+        utm.push(`${key}=${value}`);
+      }
+    });
+    if (utm.length) out.signupDetail = utm.join("&");
+    const ref = (params.get("ref") || "").trim().toUpperCase();
+    if (/^[A-Z2-9]{6}$/.test(ref)) {
+      out.referralCode = ref;
+      out.signupChannel = "kollega";
+    }
+  } catch {
+    /* gammal webbläsare: registreringen fungerar ändå */
+  }
+  return out;
+})();
+
 const $ = (id) => document.getElementById(id);
 const form = $("regForm");
 const org = $("orgNumber");
@@ -318,6 +344,7 @@ form.addEventListener("submit", async (event) => {
     companyName: v.companyName,
     contactName: v.contactName,
     contactPhone: v.contactPhone,
+    ...signupSource,
   };
 
   busy(true);
