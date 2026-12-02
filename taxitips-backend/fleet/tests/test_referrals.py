@@ -327,6 +327,7 @@ class RegistrationSourceTests(ReferralFixture):
         self.assertEqual(res.status_code, 201)
         self.assertIsNone(Trial.objects.get(company_id=res.json()["companyId"]).signup_channel)
 
+    @override_settings(FLEET_REFERRALS_VISIBLE=True)
     def test_with_a_colleagues_code(self):
         referrer, _, referrer_trial = self.company_with_trial()
         code = referrals.code_for(referrer.id)

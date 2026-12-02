@@ -514,6 +514,10 @@ REACH_TAG_CONTACT = os.environ.get(
 CRM_LEAD_INGEST_SECRET = os.environ.get("CRM_LEAD_INGEST_SECRET", "")
 TWENTY_API_KEY = os.environ.get("TWENTY_API_KEY", "")
 TWENTY_BASE_URL = os.environ.get("TWENTY_BASE_URL", "https://taxitips.tw.a2m-tech.com")
+# Värvningsraden ("Tipsa en kollega", koden och länken) i provets mejl. Av tills
+# appen har fältet för koden (1.0.4): annars lovar mejlet en gratis månad som
+# ingen kan lösa in. Belöningen i registreringen gäller oavsett.
+FLEET_REFERRALS_VISIBLE = os.environ.get("FLEET_REFERRALS_VISIBLE", "").lower() in ("1", "true", "yes")
 FLEET_MAIL_FROM = os.environ.get("FLEET_MAIL_FROM", "")
 FLEET_MAIL_REPLY_TO = os.environ.get("FLEET_MAIL_REPLY_TO", "hej@taxitips.se")
 # SMS via 46elks (fleet/sms.py), bara för "Fortsätt här"-länken kring provslutet.
