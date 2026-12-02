@@ -361,6 +361,24 @@ class Trial(models.Model):
     ended_reason = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
+    class SignupChannel(models.TextChoices):
+        META = "meta", "Facebook eller Instagram"
+        MEJL = "mejl", "Mejl"
+        KOLLEGA = "kollega", "En kollega"
+        APPBUTIK = "appbutik", "App Store eller Google Play"
+        ANNAT = "annat", "Annat"
+
+    # Var kunden hörde om oss, som appen frågar vid registreringen. NULL för
+    # prov från före 2026-12 och för kunder som inte svarade. Nullbara, så att
+    # en äldre kodversion som skapar ett prov under driftsättningen inte
+    # stoppas av kolumnerna (expand -> migrate -> contract, invariant 2).
+    signup_channel = models.CharField(
+        max_length=12, choices=SignupChannel.choices, null=True, blank=True,
+    )
+    signup_detail = models.TextField(null=True, blank=True)
+    # Bolaget vars kod (fleet/referrals.py) kunden skrev in, när värvningen gav belöning.
+    referred_by_company_id = models.UUIDField(null=True, blank=True)
+
     class Meta:
         db_table = "fleet_trial"
         indexes = [
@@ -2322,3 +2340,45 @@ class BankIdOrder(models.Model):
     class Meta:
         db_table = "fleet_bankid_order"
         indexes = [models.Index(fields=["created_at"])]
+
+
+class ReferralCode(models.Model):
+    """
+    Ett bolags värvningskod (fleet/referrals.py). En per bolag, skapas första
+    gången den behövs. Sex tecken ur ett alfabet utan 0/O, 1/I/L: koden läses
+    upp i telefon och skrivs av från en skärm.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    company_id = models.UUIDField(unique=True)
+    code = models.CharField(max_length=6, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "fleet_referral_code"
+
+
+class Referral(models.Model):
+    """
+    En registrering med någon annans kod. Raden skrivs också när värvningen
+    nekas, med skälet: så syns försöken, och ett bolag kan aldrig värvas två
+    gånger (`referee_company_id` är unik).
+    """
+
+    class Status(models.TextChoices):
+        REWARDED = "rewarded", "Belönad"
+        REJECTED = "rejected", "Nekad"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    referrer_company_id = models.UUIDField()
+    referee_company_id = models.UUIDField(unique=True)
+    referee_user_id = models.UUIDField(null=True, blank=True)
+    code = models.CharField(max_length=6, blank=True, default="")
+    status = models.CharField(max_length=10, choices=Status.choices)
+    reason = models.TextField(blank=True, default="")
+    rewarded_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "fleet_referral"
+        indexes = [models.Index(fields=["referrer_company_id", "status"])]

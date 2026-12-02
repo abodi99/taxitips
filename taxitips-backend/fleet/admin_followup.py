@@ -256,6 +256,31 @@ def _follow_up_payload(note: SalesFollowUp | None) -> dict:
     }
 
 
+def _signup_sources(company_ids: list) -> dict:
+    """
+    Var bolaget kom ifrån, ur senaste provet: kanalen kunden valde i appen och
+    bolaget som värvade det (fleet/referrals.py), med namn.
+    """
+    latest: dict = {}
+    for row in Trial.objects.filter(company_id__in=list(company_ids)).order_by("created_at").values(
+        "company_id", "signup_channel", "signup_detail", "referred_by_company_id",
+    ):
+        latest[row["company_id"]] = row
+    referrers = {r["referred_by_company_id"] for r in latest.values() if r["referred_by_company_id"]}
+    names = dict(Company.objects.filter(id__in=list(referrers)).values_list("id", "name"))
+    out = {}
+    for company_id, row in latest.items():
+        by = row["referred_by_company_id"]
+        out[company_id] = {
+            "channel": row["signup_channel"] or "",
+            "detail": row["signup_detail"] or "",
+            "referredBy": (
+                {"companyId": str(by), "name": names.get(by, "")} if by else None
+            ),
+        }
+    return out
+
+
 def _enrich_rows(
     *,
     company_ids: list,
@@ -271,6 +296,7 @@ def _enrich_rows(
     open_orders: dict | None = None,
 ) -> list[dict]:
     open_orders = open_orders or {}
+    signup = _signup_sources(company_ids)
     rows = []
     for company_id in company_ids:
         company = companies.get(company_id)
@@ -372,6 +398,9 @@ def _enrich_rows(
             ],
             "verificationStatus": profile.verification_status if profile else "",
             "createdAt": _iso(company.created_at),
+            "signupChannel": signup.get(company_id, {}).get("channel", ""),
+            "signupDetail": signup.get(company_id, {}).get("detail", ""),
+            "referredBy": signup.get(company_id, {}).get("referredBy"),
             "followUp": _follow_up_payload(note),
             "openOrders": [_payment_order_row(o, now) for o in open_orders.get(company_id, [])],
         })

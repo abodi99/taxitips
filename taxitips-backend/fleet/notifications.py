@@ -45,6 +45,15 @@ SERVICE_CATEGORIES = frozenset({
     "price_step", "cancellation_confirmed", "cancellation_applied",
     "device_blocked", "review_opened", "driver_invite", "member_invite",
     "driver_login_code",
+    # Provets mejl (fleet/nurture.py) och värvningens besked (fleet/referrals.py).
+    "trial_nudge_missed", "trial_week", "trial_check_in", "trial_winback",
+    "referral_rewarded",
+})
+
+# Mejlen under och efter provet som fleet/nurture.py skickar. Högst ett av dem
+# per prov och dygn.
+NURTURE_CATEGORIES = frozenset({
+    "trial_nudge_missed", "trial_week", "trial_check_in", "trial_winback",
 })
 
 
@@ -272,19 +281,6 @@ def _offer_lines(offer: dict | None) -> str:
     )
 
 
-# Vad provet visar och vad abonnemanget lägger till (fleet/features.py). Står i
-# mejlen och aldrig som köpknapp i appen (docs/fleet-abonnemang.md §9c).
-_TRIAL_SCOPE = (
-    "Under provmånaden ingår allt i platsens län: tåg och buss (inställda tåg, sista "
-    "avgången, ersättningstrafik), flyg (ankomster), färjor, evenemang (när publiken "
-    "går hem) och trafikolyckor. Med abonnemang kan platserna också ha fler län.\n"
-)
-
-
-def _cars(n: int) -> str:
-    return "en plats" if n == 1 else f"upp till {n} platser"
-
-
 _SIGNATURE = (
     "\nFrågor? Svara på det här mejlet eller chatta med oss i appen "
     "(Inställningar -> Chatta med support).\n\nHälsningar\nTaxiTips"
@@ -338,26 +334,210 @@ def _payment_facts() -> str:
     )
 
 
+# --- Provets mejl: svenska först, sedan arabiska ----------------------------
+#
+# Ägarens beslut 2026-12-02: de flesta som provar kör bilen själva, och många
+# läser hellre arabiska än svenska. Varje mejl är därför kort svenska, en
+# avskiljare och samma sak på arabiska (texterna i fleet/mail_texts_ar.py, så
+# att de kan granskas för sig). Samma regel som säljmejlen: få ord, korta
+# meningar, inga facktermer (testerna mäter LIX på den svenska delen).
+
+SEPARATOR = "\n\n" + "_" * 24 + "\n\n"
+_SIGN_OFF = "\n\nTaxi Tips"
+
+
+def bilingual(swedish: str, arabic: str) -> str:
+    return swedish.strip() + SEPARATOR + arabic.strip() + _SIGN_OFF
+
+
+def swedish_part(body: str) -> str:
+    """Den svenska delen av ett tvåspråkigt mejl (för testerna och adminens förhandsvisning)."""
+    return (body or "").partition(SEPARATOR)[0]
+
+
+def _referral_lines(company_id) -> tuple[str, str]:
+    """Värvningsraden på svenska och arabiska. Tomma om koden inte går att ta fram."""
+    from fleet import mail_texts_ar, referrals
+
+    try:
+        code = referrals.code_for(company_id)
+    except Exception:
+        log.exception("fleet.notifications: värvningskoden saknas")
+        return "", ""
+    link = referrals.link(code)
+    swedish = (
+        "Tipsa en kollega.\n"
+        f"Din kod: {code}\n"
+        "När kollegan börjar får ni en gratis månad var.\n"
+        f"{link}"
+    )
+    return swedish, mail_texts_ar.referral(code, link)
+
+
 def trial_started(company_id, to_address: str, trial) -> OutboxMessage | None:
+    """
+    Välkomstmejlet. Till den som kör själv: tre steg, när provet slutar, en
+    personlig länk till priset (fleet/continue_link.py, ingen inloggning) och
+    värvningskoden. Inbjudan av förare och portalen står inte här längre --
+    det gör de som har förare redan i appen och portalen.
+    """
+    from fleet import mail_texts_ar
+
+    ends = timezone.localtime(trial.ends_at) if trial.ends_at else None
+    free_sv = f"Det är gratis till {_swedish_day(ends)}." if ends else "Det är gratis i 30 dagar."
+    until_ar = mail_texts_ar.date(ends) if ends else ""
+    link = continue_link.url(company_id)
+    ref_sv, ref_ar = _referral_lines(company_id)
+    swedish = (
+        "Hej!\n\n"
+        f"Ditt prov har startat. {free_sv}\n\n"
+        "Så gör du:\n"
+        "1. Öppna appen.\n"
+        "2. Välj ditt län.\n"
+        "3. Kör. Appen säger till när folk behöver taxi.\n\n"
+        "Vill du fortsätta efter provet? Här ser du priset:\n"
+        f"{link}\n\n"
+        + (f"{ref_sv}\n\n" if ref_sv else "")
+        + "Frågor? Svara på mejlet."
+    )
+    arabic = mail_texts_ar.trial_started(until=until_ar, link=link, referral_text=ref_ar)
     return queue(
         category="trial_started", company_id=company_id, to_address=to_address,
         subject="Välkommen – provperioden har startat",
-        body=(
-            "Hej!\n\n"
-            f"Provperioden har startat och gäller till {trial.ends_at:%Y-%m-%d}. "
-            f"Den omfattar {_cars(trial.vehicle_limit)} och kostar ingenting.\n\n"
-            + _TRIAL_SCOPE
-            + "\nSå kommer ni igång:\n"
-            "1. Bjud in förarna med e-post: tryck på platsen i appen (Inställningar) eller "
-            "under Platser i kundportalen. Föraren får ett mejl, väljer ett lösenord och "
-            "loggar in i appen med e-post och lösenord -- platsen och länet har ni redan valt.\n"
-            "2. Kör ni själva: \"Kör bilen själv med den här telefonen\".\n\n"
-            "För att fortsätta efter provet: bekräfta platserna och betala med kort i "
-            "kundportalen. Gör ni inget stängs tipsen när provet slutar, och inget dras.\n\n"
-            f"Fortsätt här: {portal_url('fortsatt')}\n"
-            + _SIGNATURE
-        ),
+        body=bilingual(swedish, arabic),
         key_parts=(company_id, trial.id),
+    )
+
+
+def _when(at, now=None) -> str:
+    """"i dag 14:05" / "i går 21:10" / "i tisdags 08:30", svensk tid."""
+    from fleet import outreach
+
+    now = timezone.localtime(now or timezone.now())
+    local = timezone.localtime(at)
+    return f"{outreach.day_word(local.date(), now.date())} {local:%H:%M}"
+
+
+def trial_nudge_missed(company_id, to_address: str, trial, *, county: str, tips: list[dict], now=None):
+    """Dag 2, för den som inte öppnat appen på ett dygn: riktiga tips han missade."""
+    from fleet import mail_texts_ar
+
+    lines = "\n".join(f"- {_when(t['at'], now)}: {t['title']}" for t in tips)
+    swedish = (
+        "Hej!\n\n"
+        f"Du har missat tips i {county} det senaste dygnet:\n\n"
+        f"{lines}\n\n"
+        "Öppna appen. Då ser du nästa tips.\n\n"
+        "Frågor? Svara på mejlet."
+    )
+    return queue(
+        category="trial_nudge_missed", company_id=company_id, to_address=to_address,
+        subject="Du har missat tips",
+        body=bilingual(swedish, mail_texts_ar.trial_nudge_missed(county=county)),
+        payload={"trialId": str(trial.id), "tips": len(tips)},
+        key_parts=(company_id, trial.id),
+    )
+
+
+def trial_week(company_id, to_address: str, trial, *, county: str, shown: int, sent: int,
+               example: dict | None, now=None):
+    """Dag 7: vad som hände i länet den första veckan, ett exempel och värvningskoden."""
+    from fleet import mail_texts_ar
+
+    if county:
+        numbers = (
+            f"I {county} kom {shown} tips den här veckan.\n"
+            f"Appen skickade {sent} av dem som notis."
+        )
+        if example:
+            numbers += f"\n\nEtt exempel, {_when(example['at'], now)}:\n{example['title']}"
+    else:
+        numbers = "Välj ditt län i appen. Då får du tips."
+    ref_sv, ref_ar = _referral_lines(company_id)
+    swedish = (
+        "Hej!\n\n"
+        "Din första vecka är klar.\n\n"
+        f"{numbers}\n\n"
+        + (f"{ref_sv}\n\n" if ref_sv else "")
+        + "Frågor? Svara på mejlet."
+    )
+    arabic = mail_texts_ar.trial_week(county=county, shown=shown, sent=sent, referral_text=ref_ar)
+    return queue(
+        category="trial_week", company_id=company_id, to_address=to_address,
+        subject="Din första vecka med Taxi Tips",
+        body=bilingual(swedish, arabic),
+        payload={"trialId": str(trial.id), "shown": shown, "sent": sent},
+        key_parts=(company_id, trial.id),
+    )
+
+
+def support_phone() -> str:
+    return (
+        getattr(settings, "SUPPORT_PHONE", "") or getattr(settings, "OUTREACH_SENDER_PHONE", "") or ""
+    ).strip()
+
+
+def trial_check_in(company_id, to_address: str, trial):
+    """Dag 14, för den som inte använt appen på fem dygn: fungerar den?"""
+    from fleet import mail_texts_ar
+
+    phone = support_phone()
+    swedish = (
+        "Hej!\n\n"
+        "Fungerar appen för dig?\n\n"
+        + (f"Svara på mejlet eller ring oss:\n{phone}\n" if phone else "Svara på mejlet.\n")
+        + "Vi hjälper dig gärna."
+    )
+    return queue(
+        category="trial_check_in", company_id=company_id, to_address=to_address,
+        subject="Fungerar appen för dig?",
+        body=bilingual(swedish, mail_texts_ar.trial_check_in(phone=phone)),
+        payload={"trialId": str(trial.id)},
+        key_parts=(company_id, trial.id),
+    )
+
+
+def trial_winback(company_id, to_address: str, trial):
+    """En vecka efter ett prov som tog slut utan betalning. En gång, ny länk."""
+    from fleet import mail_texts_ar
+
+    link = continue_link.url(company_id)
+    swedish = (
+        "Hej!\n\n"
+        "Ditt prov tog slut för en vecka sedan.\n\n"
+        "Vill du ha tipsen igen? Här ser du priset och kan börja:\n"
+        f"{link}\n\n"
+        "Länken gäller i 30 dagar.\n\n"
+        "Frågor? Svara på mejlet."
+    )
+    return queue(
+        category="trial_winback", company_id=company_id, to_address=to_address,
+        subject="Vill du ha tipsen igen?",
+        body=bilingual(swedish, mail_texts_ar.trial_winback(link=link)),
+        payload={"trialId": str(trial.id)},
+        key_parts=(company_id, trial.id),
+    )
+
+
+def referral_rewarded(company_id, referral, *, until=None):
+    """Till den som värvade: kollegan gick med, en gratis månad (fleet/referrals.py)."""
+    from fleet import mail_texts_ar
+
+    local = timezone.localtime(until) if until else None
+    swedish = (
+        "Hej!\n\n"
+        "Din kollega gick med. Du har fått en gratis månad.\n"
+        + (f"Det är gratis för dig till {_swedish_day(local)}.\n" if local else "")
+        + "\nTack!"
+    )
+    arabic = mail_texts_ar.referral_rewarded(until=mail_texts_ar.date(local) if local else "")
+    return queue(
+        category="referral_rewarded", company_id=company_id,
+        to_address=company_address(company_id) or "",
+        subject="Din kollega gick med",
+        body=bilingual(swedish, arabic),
+        payload={"referralId": str(referral.id)},
+        key_parts=(referral.id,),
     )
 
 

@@ -427,6 +427,42 @@ kontona. Env: `BANKID_PROXY_URL`, `BANKID_PROXY_SECRET`(+`_PREVIOUS`),
 `BANKID_USE_PRODUCTION`, `BANKID_PNR_PEPPER`. Den gamla vägen
 (`/api/fleet/register` + mejllänk) finns kvar för äldre appversioner.
 
+**Varifrån och värvning** (2026-12-02, migration `fleet/0032`): båda
+registreringsvägarna tar valfria `signupChannel` (`meta|mejl|kollega|appbutik|annat`,
+okänt ignoreras), `signupDetail` (fritext, styrtecken bort, högst 300 tecken) och
+`referralCode`; de sparas på `Trial` (`signup_channel`, `signup_detail`,
+`referred_by_company_id`, alla nullbara). Värvningen (`fleet/referrals.py`,
+tabellerna `fleet_referral_code`/`fleet_referral`): varje bolag har en kod på sex
+tecken utan 0/O/1/I/L, `GET /api/fleet/referral` -> `{code, link, rewarded}`, länken
+`taxitips.se/appen?ref=<kod>&utm_source=kollega`. Belöningen ges direkt vid
+registreringen till BÅDA (30 dagar): kollegans prov via `trials.extend_trial`,
+värvaren via `sales.apply_free_days` (samma tre fall som en kupong: Stripe flyttar
+debiteringen, faktura förlänger perioden, annars tillfällig åtkomst -- ett slutat
+prov får tillbaka sin plats i samma län). Bara när kollegan legitimerat sig med
+BankID. Okänd/spärrad/arkiverad kod sparar ingenting; nekade rader sparas med skäl
+`no_bankid`, `self_referral` (samma BankID-person bland värvarens medlemmar),
+`referrer_limit` (tio belönade) eller `no_trial`. Ett bolag värvas en gång
+(`referee_company_id` unik). En värvning kan aldrig fälla registreringen.
+
+**Provets mejl** (2026-12-02, `fleet/nurture.py`, steg 5c i `fleet_tick`): mellan
+välkomstmejlet och påminnelserna. Dag 2 `trial_nudge_missed` (appen oanvänd 24 h
+och minst två pushade tips i länet senaste dygnet, annars inget mejl), dag 7
+`trial_week` (alltid: tips och notiser i länet senaste veckan, ett exempel,
+värvningskoden), dag 14 `trial_check_in` (oanvänd 5 dygn; ringer man
+`OUTREACH_SENDER_PHONE`/`SUPPORT_PHONE`), och sju dygn efter ett prov som löpte ut
+`trial_winback` (ny personlig `continue_link`, bara om bolaget inte betalar).
+Bara prov med källa `self_signup`/`sales_invite`, aldrig granskningskontona
+(`DEVICE_UNLIMITED_EMAILS`) eller spärrade/arkiverade bolag. En gång per steg och
+prov (nyckel med provets id), högst ett per prov och dygn, 08-19 svensk tid,
+fönster två dygn per steg. "Använd" = `ClientActivity.last_seen_at`. Välkomstmejlet
+(`trial_started`) är omskrivet: kort, för den som kör själv, personlig länk i
+stället för portalen, och värvningskoden. Alla dessa mejl är svenska, en
+avskiljare (`notifications.SEPARATOR`), sedan arabiska ur `fleet/mail_texts_ar.py`
+(egen fil för granskning; HTML-versionen sätter `dir="rtl"` på arabiska stycken).
+Kategorierna, även `referral_rewarded`, ligger i `SERVICE_CATEGORIES`. Adminens
+Uppföljning visar `signupChannel`, `signupDetail` och `referredBy`, och "Prov utan
+aktivitet" räknar nu på `ClientActivity` i stället för körpass.
+
 **Automatisk onboarding och mejl** (2026-09-27): registrering i appen (org.nr ->
 Bolagsverket) -> kortfritt prov -> mejl tre dagar före och sista dygnet med pris
 och länken `taxitips.se/portal#fortsatt` -> kortet "Fortsätt med provbilarna" i

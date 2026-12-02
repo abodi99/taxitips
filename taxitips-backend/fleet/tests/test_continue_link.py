@@ -465,10 +465,15 @@ class MailLinkTests(Fixture):
             data = self.post("offer", {"token": self.token(company)}).json()
             self.assertEqual(data["paymentMethods"], "kort, Apple Pay, Google Pay eller Klarna")
 
-    def test_the_welcome_mail_keeps_the_portal_link(self):
+    def test_the_welcome_mail_has_the_personal_link_too(self):
+        # Sedan 2026-12-02: välkomstmejlet till den som kör själv bär samma
+        # personliga länk som påminnelserna, inte portalen.
         company, trial = self.one_seat()
         row = notifications.trial_started(company.id, "a@b.test", trial)
-        self.assertIn("portal#fortsatt", row.body)
+        self.assertIn("https://taxitips.se/fortsatt#t=", row.body)
+        self.assertNotIn("portal#fortsatt", row.body)
+        token = row.body.split("#t=")[1].split()[0]
+        self.assertEqual(continue_link.read(token), str(company.id))
 
 
 SMS_ON = override_settings(

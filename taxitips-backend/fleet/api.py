@@ -1707,7 +1707,17 @@ def _register(registration, payload, body, org_number, country):
         contact_name=str(body.get("contactName") or ""),
         contact_phone=str(body.get("contactPhone") or ""),
         vehicles=body.get("vehicles") or [], country=country, token_payload=payload,
+        **_signup_fields(body),
     )
+
+
+def _signup_fields(body: dict) -> dict:
+    """Valfria fält i registreringen: var kunden hörde om oss och en värvningskod."""
+    return {
+        "signup_channel": str(body.get("signupChannel") or ""),
+        "signup_detail": str(body.get("signupDetail") or ""),
+        "referral_code": str(body.get("referralCode") or ""),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1770,7 +1780,11 @@ def bankid_register(request):
     """
     POST /api/fleet/bankid/register
         {"ticket", "email", "password", "contactPhone", "companyName",
-         "accountKind": "private" | "company"}
+         "accountKind": "private" | "company",
+         "signupChannel"?, "signupDetail"?, "referralCode"?}
+
+    `signupChannel` är meta | mejl | kollega | appbutik | annat (annat
+    ignoreras), `referralCode` en kollegas kod (fleet/referrals.py).
 
     `accountKind` "private" = kör själv utan företag: inget företagsnamn behövs.
     Skapar kontot (bekräftat, ingen länk i mejlet), företaget och provet.
@@ -1787,6 +1801,7 @@ def bankid_register(request):
         contact_phone=str(body.get("contactPhone") or ""),
         company_name=str(body.get("companyName") or ""),
         account_kind=str(body.get("accountKind") or ""),
+        **_signup_fields(body),
     )
     trial = result.trial
     return _json(request, {
@@ -2380,3 +2395,25 @@ def continue_checkout(request):
     """POST /api/fleet/continue/checkout {token, accepted: true} -> {paymentUrl, ...}"""
     company_id, body = _continue_company(request, ratelimit.CONTINUE_CHECKOUT)
     return _json(request, continue_link.checkout(company_id, body))
+
+
+# ---------------------------------------------------------------------------
+# Värvning (fleet/referrals.py)
+# ---------------------------------------------------------------------------
+
+
+@require_GET
+@handle
+def referral(request):
+    """
+    GET /api/fleet/referral -> {"code", "link", "rewarded"}
+
+    Bolagets värvningskod, länken att dela och hur många kollegor som gett en
+    gratis månad. Samma behörighet som översikten.
+    """
+    from fleet import referrals
+
+    principal = _principal(request, Perm.VIEW_COMPANY)
+    if not principal.company_id:
+        return _json(request, {"ok": False, "reason": "no_company"}, status=403)
+    return _json(request, {"ok": True, **referrals.summary(principal.company_id)})

@@ -476,6 +476,21 @@ def size_for(recipient: CrmCampaignRecipient) -> str:
     return outreach_templates.FLEET
 
 
+# --- Veckodagen i ord (provmejlen, fleet/notifications.py) -------------------
+
+_WEEKDAY_WORDS = (
+    "i måndags", "i tisdags", "i onsdags", "i torsdags", "i fredags", "i lördags", "i söndags",
+)
+
+
+def day_word(day: date, today: date) -> str:
+    if day == today:
+        return "i dag"
+    if day == today - timedelta(days=1):
+        return "i går"
+    return _WEEKDAY_WORDS[day.weekday()]
+
+
 def context_for(recipient: CrmCampaignRecipient) -> outreach_templates.Context:
     account = recipient.account
     page_url, _ = unsubscribe_urls(recipient)

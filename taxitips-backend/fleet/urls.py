@@ -88,6 +88,7 @@ urlpatterns = [
     # App-sessionen nycklas på kontot (en öppen per konto); portalen tar ingen.
     path("memberships", api.memberships_view),
     path("memberships/trial", api.membership_trial),
+    path("referral", api.referral),
     path("membership-session", api.membership_session_start),
     path("membership-session/end", api.membership_session_end),
     path("memberships/<uuid:license_id>/assign", api.membership_assign),
